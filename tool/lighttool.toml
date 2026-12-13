@@ -1,0 +1,8 @@
+[tool]
+id = "com.naocreative.runsheet"
+label = "Run Sheet"
+versionCode = 8
+versionName = "0.4.4"
+permissions = []
+capabilities = ["tool-manager-provider"]
+serverPackage = "com.lightos"

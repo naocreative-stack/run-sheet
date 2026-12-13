@@ -1,0 +1,12 @@
+{
+  "format": "run-sheet",
+  "version": 1,
+  "name": "Sunday Service — 17 January",
+  "cues": [
+    { "time": "10:00", "title": "Welcome", "note": "Handheld mic to the host. Welcome newcomers." },
+    { "time": "10:04", "title": "Worship", "note": "Bring up the worship team. Set lights to warm." },
+    { "time": "10:24", "title": "Notices", "note": "Put the community lunch slide on screen." },
+    { "time": "10:30", "title": "Talk", "note": "Switch to the speaker’s microphone." },
+    { "time": "11:00", "title": "Close", "note": "Thank everyone and point out refreshments." }
+  ]
+}

@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Run Sheet Editor</title>
+<style>
+:root { color-scheme: light; font-family: system-ui, sans-serif; background: #f3f0e9; color: #22231f; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 64rem; margin: 0 auto; padding: clamp(1rem, 5vw, 3.5rem); }
+h1 { margin: 0 0 .5rem; font-size: clamp(2.4rem, 7vw, 4.2rem); letter-spacing: -.05em; line-height: 1; }
+p { line-height: 1.5; }
+.intro { color: #52564e; max-width: 48ch; margin: 0 0 1.6rem; }
+.toolbar, .footer, .row-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.toolbar { margin-bottom: 1.5rem; }
+button { font: inherit; font-weight: 650; min-height: 2.65rem; padding: .45rem .85rem; border: 1px solid #777b70; border-radius: .35rem; background: #fffefa; color: #252822; cursor: pointer; }
+button:hover:not(:disabled) { background: #e5e9df; }
+button:disabled { cursor: default; opacity: .45; }
+.primary { background: #284737; border-color: #284737; color: #fff; }
+.primary:hover:not(:disabled) { background: #365b48; }
+label { display: grid; gap: .25rem; min-width: 0; font-weight: 650; font-size: .875rem; }
+input, textarea { width: 100%; font: inherit; font-weight: 400; background: #fffefa; color: #22231f; padding: .55rem .65rem; min-height: 2.65rem; border: 1px solid #898a7d; border-radius: .3rem; }
+textarea { resize: vertical; min-height: 2.65rem; }
+:focus-visible { outline: 3px solid #406e54; outline-offset: 2px; }
+.run-name { max-width: 28rem; margin-bottom: 1.15rem; }
+#cues { display: grid; gap: .7rem; margin: 0 0 .8rem; padding: 0; list-style: none; }
+.cue { display: grid; align-items: start; grid-template-columns: minmax(5.5rem, .5fr) minmax(8rem, 1fr) minmax(11rem, 1.4fr); gap: .6rem .9rem; padding: .85rem; background: #faf8f3; border: 1px solid #c3c1b6; border-radius: .4rem; }
+.row-actions { grid-column: 1 / -1; justify-content: end; }
+.row-actions button { font-size: .8rem; min-height: 2.1rem; }
+.remove { color: #812e28; }
+#status { min-height: 1.5rem; margin: .8rem 0 0; color: #365b48; }
+#status.error { color: #812e28; }
+@media (max-width: 42rem) {
+  .cue { grid-template-columns: minmax(5rem, .6fr) minmax(8rem, 1.4fr); }
+  .note { grid-column: 1 / -1; }
+  .row-actions { justify-content: start; }
+}
+</style>
+</head>
+<body>
+<main>
+  <h1>Run Sheet Editor</h1>
+  <p class="intro">Prepare your running order, download the JSON, then upload it to Run Sheet in the Light Dashboard.</p>
+  <div class="toolbar">
+    <button id="open" type="button">Open saved file</button>
+    <button id="sample" type="button">Load Sunday sample</button>
+    <input type="file" id="file" accept=".json,application/json" hidden>
+  </div>
+  <form id="sheet" novalidate>
+    <label class="run-name">Run name<input id="name" maxlength="48" autocomplete="off"></label>
+    <ol id="cues" aria-label="Cues in running order"></ol>
+    <div class="footer">
+      <button id="add" type="button">Add cue</button>
+      <button class="primary" type="submit">Download Run Sheet JSON</button>
+    </div>
+  </form>
+  <p id="status" role="status" aria-live="polite"></p>
+</main>
+<script>
+"use strict";
+const format = "run-sheet";
+const version = 1;
+const maxCues = 200;
+const maxBytes = 1024 * 1024;
+const sample = {
+  format, version, name: "Sunday Service — 17 January",
+  cues: [
+    { time: "10:00", title: "Welcome", note: "Handheld mic to the host. Welcome newcomers." },
+    { time: "10:04", title: "Worship", note: "Bring up the worship team. Set lights to warm." },
+    { time: "10:24", title: "Notices", note: "Put the community lunch slide on screen." },
+    { time: "10:30", title: "Talk", note: "Switch to the speaker’s microphone." },
+    { time: "11:00", title: "Close", note: "Thank everyone and point out refreshments." }
+  ]
+};
+
+const $ = (id) => document.getElementById(id);
+const runName = $("name");
+const cueList = $("cues");
+let cues = [{ time: "", title: "", note: "" }];
+let dirty = false;
+
+function show(message, error = false) {
+  $("status").textContent = message;
+  $("status").classList.toggle("error", error);
+}
+
+function cleanTime(value) {
+  const match = /^([0-9]{1,2}):([0-9]{2})$/.exec(value.trim());
+  if (!match || Number(match[1]) > 23 || Number(match[2]) > 59) return null;
+  return match[1].padStart(2, "0") + ":" + match[2];
+}
+
+function normalize(payload) {
+  if (payload?.format !== format || payload.version !== version || !Array.isArray(payload.cues)) {
+    throw new Error("Choose a Run Sheet JSON file in format version 1.");
+  }
+  const name = typeof payload.name === "string" ? payload.name.trim() : "";
+  if (!name || name.length > 48 || /[\x00-\x1f\x7f-\x9f]/.test(name)) {
+    throw new Error("Enter a run name of 1 to 48 characters on one line.");
+  }
+  if (!payload.cues.length || payload.cues.length > maxCues) throw new Error("Add 1 to 200 cues.");
+  const normalized = payload.cues.map((cue, index) => {
+    const prefix = "Cue " + (index + 1) + " ";
+    const time = typeof cue?.time === "string" ? cleanTime(cue.time) : null;
+    const title = typeof cue?.title === "string" ? cue.title.trim() : "";
+    if (!time) throw new Error(prefix + "needs a time from 00:00 to 23:59.");
+    if (!title || title.length > 120 || /[\x00-\x1f\x7f-\x9f]/.test(title)) {
+      throw new Error(prefix + "needs a title of 1 to 120 characters on one line.");
+    }
+    if (cue.note !== undefined && typeof cue.note !== "string") throw new Error(prefix + "needs a plain-text note.");
+    const note = (cue.note ?? "").replace(/\r\n?/g, "\n").trim();
+    if (note.length > 1000 || /[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(note)) {
+      throw new Error(prefix + "needs a plain-text note of up to 1,000 characters.");
+    }
+    return { time, title, note };
+  });
+  return { format, version, name, cues: normalized };
+}
+
+function markDirty() {
+  dirty = true;
+  show("");
+}
+
+function render() {
+  cueList.replaceChildren();
+  cues.forEach((cue, index) => {
+    const row = document.createElement("li");
+    row.className = "cue";
+    const cueNumber = index + 1;
+    for (const [key, labelText, limit] of [["time","Time (HH:MM)",5], ["title","Cue title",120], ["note","Cue note",1000]]) {
+      const label = document.createElement("label");
+      label.textContent = labelText;
+      label.className = key;
+      const input = document.createElement(key === "note" ? "textarea" : "input");
+      if (key === "note") input.rows = 1;
+      if (key === "time") input.placeholder = "10:00";
+      input.maxLength = limit;
+      input.value = cue[key];
+      input.dataset.field = key;
+      input.setAttribute("aria-label", labelText + " for cue " + cueNumber);
+      input.addEventListener("input", () => {
+        cue[key] = input.value;
+        markDirty();
+      });
+      label.append(input);
+      row.append(label);
+    }
+    const controls = document.createElement("div");
+    controls.className = "row-actions";
+    for (const [action, text, disabled] of [["up","Move up",index === 0], ["down","Move down",index === cues.length - 1], ["remove","Delete",false]]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = text;
+      button.dataset.action = action;
+      button.disabled = disabled;
+      button.setAttribute("aria-label", text + " cue " + cueNumber);
+      if (action === "remove") button.className = "remove";
+      button.addEventListener("click", () => {
+        const nextIndex = action === "up" ? index - 1 : action === "down" ? index + 1 : index;
+        cues.splice(index, 1);
+        if (action !== "remove") cues.splice(nextIndex, 0, cue);
+        markDirty();
+        render();
+        const nextRow = cueList.children[Math.min(nextIndex, cues.length - 1)];
+        const sameButton = nextRow?.querySelector('[data-action="' + action + '"]:not(:disabled)');
+        (sameButton ?? nextRow?.querySelector("input") ?? $("add")).focus();
+      });
+      controls.append(button);
+    }
+    row.append(controls);
+    cueList.append(row);
+  });
+  $("add").disabled = cues.length >= maxCues;
+}
+
+function load(payload) {
+  const saved = normalize(payload);
+  runName.value = saved.name;
+  cues = saved.cues;
+  dirty = false;
+  render();
+  show("Loaded " + saved.name + ".");
+}
+
+runName.addEventListener("input", markDirty);
+$("add").addEventListener("click", () => {
+  cues.push({ time: "", title: "", note: "" });
+  markDirty();
+  render();
+  cueList.lastElementChild.querySelector("input").focus();
+});
+$("sample").addEventListener("click", () => {
+  if (!dirty || window.confirm("Replace the current unsaved edits with the sample?")) load(sample);
+});
+$("open").addEventListener("click", () => {
+  if (!dirty || window.confirm("Replace the current unsaved edits with a saved file?")) $("file").click();
+});
+$("file").addEventListener("change", async (event) => {
+  const file = event.target.files[0];
+  if (!file) return;
+  try {
+    if (file.size > maxBytes) throw new Error("Choose a file no larger than 1 MB.");
+    const bytes = await file.arrayBuffer();
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    load(JSON.parse(text));
+  } catch (error) {
+    show(error instanceof SyntaxError ? "The file is not valid JSON." : error.message, true);
+  } finally {
+    event.target.value = "";
+  }
+});
+$("sheet").addEventListener("submit", (event) => {
+  event.preventDefault();
+  try {
+    const payload = normalize({ format, version, name: runName.value, cues });
+    const blob = new Blob([JSON.stringify(payload, null, 2) + "\n"], { type: "application/json" });
+    if (blob.size > maxBytes) throw new Error("Shorten the notes so the file is under 1 MB.");
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const stem = payload.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 55);
+    link.href = url;
+    link.download = (stem || "run-sheet") + ".runsheet.json";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    dirty = false;
+    show("Download started. Upload the file under Run Sheet in the Light Dashboard.");
+  } catch (error) {
+    show(error.message, true);
+  }
+});
+render();
+</script>
+</body>
+</html>
